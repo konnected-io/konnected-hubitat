@@ -41,6 +41,12 @@ metadata {
         attribute 'networkStatus', 'enum', [ 'connecting', 'online', 'offline' ]
         attribute 'uptime', 'number'
 
+        command 'mergeDuplicates', [[
+            name: 'Only this entity (blank = all)',
+            type: 'STRING',
+            description: 'Deletes the NEWER copy of each device duplicated by the 2026.12.0 firmware update and keeps the original. Do not use if you already moved your apps to the new copies.'
+        ]]
+
     }
     preferences {
         input name: 'ipAddress',    // required setting for API library
@@ -145,6 +151,8 @@ private void doParseDevice(Map message) {
 
 private void doParseEntity(Map message) {
     def deviceType
+    // identifies the entity across firmware updates; message.key does not
+    String entityId = message.name ? "${message.platform}-${message.name}" as String : null
 
     // Add binary sensors as child devices
     if (message.platform == 'binary') {
@@ -168,7 +176,7 @@ private void doParseEntity(Map message) {
           default:
             deviceType = "Contact Sensor"
         }
-        getOrCreateDevice(message.key as Long, deviceType, message.name)
+        getOrCreateDevice(message.key as Long, deviceType, message.name, entityId)
         return
     }
 
@@ -188,19 +196,19 @@ private void doParseEntity(Map message) {
             unit = message.unitOfMeasurement
         }
         if (deviceType) {
-            cd = getOrCreateDevice(message.key as Long, deviceType, message.name)
+            cd = getOrCreateDevice(message.key as Long, deviceType, message.name, entityId)
             if (unit) { state["unit-${message.key}"] = unit }
         }   
         return
     }
 
     if (message.platform == 'switch') {
-        getOrCreateDevice(message.key as Long, "Switch", message.name)
+        getOrCreateDevice(message.key as Long, "Switch", message.name, entityId)
         return
     }
 
     if (message.platform == 'button') {
-        getOrCreateDevice(message.key as Long, "Konnected Button Trigger", message.name)
+        getOrCreateDevice(message.key as Long, "Konnected Button Trigger", message.name, entityId)
         return
     }
 
@@ -313,14 +321,14 @@ private void sendDeviceEvent(name, value, type, unit, description, child = null,
     }
 }
 
-private DeviceWrapper getOrCreateDevice(key, deviceType, label = null) {
+private DeviceWrapper getOrCreateDevice(key, deviceType, label = null, String entityId = null) {
     if (key == null) {
         return null
     }
     String dni = "${device.id}-${key}" as String
     String childDeviceType
     String childDeviceNamespace
-    def d = getChildDevice(dni)
+    def d = getChildDevice(dni) ?: adoptRekeyedChild(dni, label as String, entityId)
     if (!d) {
         if (deviceType.startsWith('Konnected')) {
             childDeviceType = deviceType
@@ -333,7 +341,63 @@ private DeviceWrapper getOrCreateDevice(key, deviceType, label = null) {
         d.name = label?:deviceType
         d.label = label?:deviceType
     }
+    if (entityId && d.getDataValue('entityId') != entityId) {
+        d.updateDataValue('entityId', entityId)
+    }
     return d
+}
+
+// The child DNI is "<panel id>-<entity key>", but ESPHome entity keys are only stable for a
+// session: 2026.12 changed them from fnv1(object_id) to fnv1(name) (esphome/esphome#23400).
+// When an entity shows up under an unknown key, find its existing child and move that child to
+// the new key instead of adding a second one. The Hubitat device id stays the same, so apps,
+// dashboards and HomeKit keep working.
+private DeviceWrapper adoptRekeyedChild(String dni, String name, String entityId) {
+    String matchedBy = 'entity id'
+    def child = entityId ? getChildDevices().find { it.getDataValue('entityId') == entityId } : null
+    if (!child && name) {
+        // children created before entityId was saved: try the key formulas ESPHome has used
+        matchedBy = 'previous key'
+        child = [fnv1(deriveObjectId(name)), fnv1(name)]
+            .collect { getChildDevice("${device.id}-${it}" as String) }
+            .find { it && !it.getDataValue('entityId') }
+    }
+    if (!child) { return null }
+    log.info "${device} entity key changed for ${child.displayName} (matched by ${matchedBy}): ${child.deviceNetworkId} -> ${dni}"
+    child.deviceNetworkId = dni
+    return child
+}
+
+// Cleanup for panels that were updated to 2026.12 firmware before this driver could handle it:
+// delete the newer duplicate and move the original child to the new key. Only acts when both
+// DNIs match the two known keys of the same entity name.
+public void mergeDuplicates(String only = null) {
+    int merged = 0
+    for (duplicate in getChildDevices().collect()) {
+        String name = duplicate.name
+        if (!name || (only && !only.trim().equalsIgnoreCase(name))) { continue }
+        String newDni = "${device.id}-${fnv1(name)}" as String
+        String oldDni = "${device.id}-${fnv1(deriveObjectId(name))}" as String
+        if (newDni == oldDni || duplicate.deviceNetworkId != newDni) { continue }
+        def original = getChildDevice(oldDni)
+        if (!original) { continue }
+        log.info "${device} merging ${name}: deleting duplicate device ${duplicate.id}, keeping device ${original.id}"
+        deleteChildDevice(newDni)
+        original.deviceNetworkId = newDni
+        merged++
+    }
+    log.info "${device} merged ${merged} duplicate(s)"
+    if (merged) { refresh() } // list entities again and bring the originals up to date
+}
+
+// 32-bit FNV-1, the hash ESPHome uses for entity keys
+private static Long fnv1(String text) {
+    long hash = 2166136261L
+    for (byte b in text.getBytes('UTF-8')) {
+        hash = (hash * 16777619L) & 0xFFFFFFFFL
+        hash = hash ^ (b & 0xFF)
+    }
+    return hash
 }
 
 #include esphome.espHomeApiHelper
