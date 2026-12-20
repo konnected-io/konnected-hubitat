@@ -41,12 +41,6 @@ metadata {
         attribute 'networkStatus', 'enum', [ 'connecting', 'online', 'offline' ]
         attribute 'uptime', 'number'
 
-        command 'mergeDuplicates', [[
-            name: 'Only this entity (blank = all)',
-            type: 'STRING',
-            description: 'Deletes the NEWER copy of each device duplicated by the 2026.12.0 firmware update and keeps the original. Do not use if you already moved your apps to the new copies.'
-        ]]
-
     }
     preferences {
         input name: 'ipAddress',    // required setting for API library
@@ -366,28 +360,6 @@ private DeviceWrapper adoptRekeyedChild(String dni, String name, String entityId
     log.info "${device} entity key changed for ${child.displayName} (matched by ${matchedBy}): ${child.deviceNetworkId} -> ${dni}"
     child.deviceNetworkId = dni
     return child
-}
-
-// Cleanup for panels that were updated to 2026.12 firmware before this driver could handle it:
-// delete the newer duplicate and move the original child to the new key. Only acts when both
-// DNIs match the two known keys of the same entity name.
-public void mergeDuplicates(String only = null) {
-    int merged = 0
-    for (duplicate in getChildDevices().collect()) {
-        String name = duplicate.name
-        if (!name || (only && !only.trim().equalsIgnoreCase(name))) { continue }
-        String newDni = "${device.id}-${fnv1(name)}" as String
-        String oldDni = "${device.id}-${fnv1(deriveObjectId(name))}" as String
-        if (newDni == oldDni || duplicate.deviceNetworkId != newDni) { continue }
-        def original = getChildDevice(oldDni)
-        if (!original) { continue }
-        log.info "${device} merging ${name}: deleting duplicate device ${duplicate.id}, keeping device ${original.id}"
-        deleteChildDevice(newDni)
-        original.deviceNetworkId = newDni
-        merged++
-    }
-    log.info "${device} merged ${merged} duplicate(s)"
-    if (merged) { refresh() } // list entities again and bring the originals up to date
 }
 
 // 32-bit FNV-1, the hash ESPHome uses for entity keys
