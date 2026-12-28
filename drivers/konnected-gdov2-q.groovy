@@ -165,15 +165,15 @@ private void doParseEntity(Map message) {
     if (message.platform == 'binary') {
         if (message.objectId == "motion") {
             state.motionKey = message.key as Long
-            getMotionDevice(message.key)
+            getMotionDevice(message.key, message)
         }
         if (message.objectId == "obstruction") {
             state.obstructionKey = message.key as Long
-            getObstructionDevice(message.key)
+            getObstructionDevice(message.key, message)
         }
         if (message.objectId == "button") {
             state.buttonKey = message.key as Long
-            getButtonDevice(message.key)
+            getButtonDevice(message.key, message)
         }
         if (message.objectId == "motor") {
             state.motorKey = message.key as Long
@@ -184,7 +184,7 @@ private void doParseEntity(Map message) {
     if (message.platform == 'light') {
         if (message.objectId == "garage_light") {
             state.lightKey = message.key as Long
-            getLightDevice(message.key)
+            getLightDevice(message.key, message)
         }
         return
     }
@@ -192,7 +192,7 @@ private void doParseEntity(Map message) {
     if (message.platform == 'switch') {
         if (message.objectId == "learn") {
             state.learnKey = message.key as Long
-            getLearnDevice(message.key)
+            getLearnDevice(message.key, message)
         }
         return
     }
@@ -200,7 +200,7 @@ private void doParseEntity(Map message) {
     if (message.platform == 'lock') {
         if (message.objectId == "lock") {
             state.lockKey = message.key as Long
-            getLockDevice(message.key)
+            getLockDevice(message.key, message)
         }
         return
     }
@@ -397,12 +397,14 @@ private void sendDeviceEvent(name, value, type, description, child = null, child
 
 }
 
-private DeviceWrapper getOrCreateDevice(key, deviceType, label = null) {
+private DeviceWrapper getOrCreateDevice(key, deviceType, label = null, Map entity = null) {
     if (key == null || !settings.childrenEnable) {
         return null
     }
     String dni = "${device.id}-${key}" as String
-    def d = getChildDevice(dni)
+    // identifies the entity across firmware updates; the key does not
+    String entityId = entity?.name ? "${entity.platform}-${entity.name}" as String : null
+    def d = getChildDevice(dni) ?: adoptRekeyedChild(dni, entity?.name as String, entityId)
     if (!d) {
         d = addChildDevice(
             "hubitat",
@@ -412,31 +414,68 @@ private DeviceWrapper getOrCreateDevice(key, deviceType, label = null) {
         d.name = "${device.label} ${label?:deviceType}"
         d.label = "${device.label} ${label?:deviceType}"
     }
+    if (entityId && d.getDataValue('entityId') != entityId) {
+        d.updateDataValue('entityId', entityId)
+    }
     return d
 }
 
-private DeviceWrapper getMotionDevice(key) {
-    return getOrCreateDevice(key, "Motion Sensor")
+// The child DNI is "<device id>-<entity key>", but ESPHome entity keys are only stable for a
+// session: 2026.12 changed them from fnv1(object_id) to fnv1(name) (esphome/esphome#23400).
+// When an entity shows up under an unknown key, find its existing child and move that child to
+// the new key instead of adding a second one. The Hubitat device id stays the same, so apps,
+// dashboards and HomeKit keep working.
+private DeviceWrapper adoptRekeyedChild(String dni, String name, String entityId) {
+    String matchedBy = 'entity id'
+    // search a copy: the hub may still be adding a new child to the live list, and looping over that
+    // throws ConcurrentModificationException, which ends discovery early
+    List children = new ArrayList(getChildDevices())
+    def child = entityId ? children.find { it.getDataValue('entityId') == entityId } : null
+    if (!child && name) {
+        // children created before entityId was saved: try the key formulas ESPHome has used
+        matchedBy = 'previous key'
+        child = [fnv1(deriveObjectId(name)), fnv1(name)]
+            .collect { getChildDevice("${device.id}-${it}" as String) }
+            .find { it && !it.getDataValue('entityId') }
+    }
+    if (!child) { return null }
+    log.info "${device} entity key changed for ${child.displayName} (matched by ${matchedBy}): ${child.deviceNetworkId} -> ${dni}"
+    child.deviceNetworkId = dni
+    return child
 }
 
-private DeviceWrapper getButtonDevice(key) {
-    return getOrCreateDevice(key, "Button Controller", "Button")
+// 32-bit FNV-1, the hash ESPHome uses for entity keys
+private static Long fnv1(String text) {
+    long hash = 2166136261L
+    for (byte b in text.getBytes('UTF-8')) {
+        hash = (hash * 16777619L) & 0xFFFFFFFFL
+        hash = hash ^ (b & 0xFF)
+    }
+    return hash
 }
 
-private DeviceWrapper getLearnDevice(key) {
-    return getOrCreateDevice(key, "Switch", "Learn")
+private DeviceWrapper getMotionDevice(key, Map entity = null) {
+    return getOrCreateDevice(key, "Motion Sensor", null, entity)
 }
 
-private DeviceWrapper getLightDevice(key) {
-    return getOrCreateDevice(key, "Switch", "Light")
+private DeviceWrapper getButtonDevice(key, Map entity = null) {
+    return getOrCreateDevice(key, "Button Controller", "Button", entity)
 }
 
-private DeviceWrapper getLockDevice(key) {
-    return getOrCreateDevice(key, "Lock")
+private DeviceWrapper getLearnDevice(key, Map entity = null) {
+    return getOrCreateDevice(key, "Switch", "Learn", entity)
 }
 
-private DeviceWrapper getObstructionDevice(key) {
-    return getOrCreateDevice(key, "Presence Sensor", "Obstruction")
+private DeviceWrapper getLightDevice(key, Map entity = null) {
+    return getOrCreateDevice(key, "Switch", "Light", entity)
+}
+
+private DeviceWrapper getLockDevice(key, Map entity = null) {
+    return getOrCreateDevice(key, "Lock", null, entity)
+}
+
+private DeviceWrapper getObstructionDevice(key, Map entity = null) {
+    return getOrCreateDevice(key, "Presence Sensor", "Obstruction", entity)
 }
 
 // driver commands
