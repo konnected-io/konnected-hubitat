@@ -171,7 +171,7 @@ private void doParseEntity(Map message) {
             state.obstructionKey = message.key as Long
             getObstructionDevice(message.key, message)
         }
-        if (message.objectId == "button") {
+        if (message.objectId in ["button", "wall_button"]) {
             state.buttonKey = message.key as Long
             getButtonDevice(message.key, message)
         }
@@ -254,6 +254,7 @@ private void doParseEntity(Map message) {
 }
 
 private void doParseState(Map message) {
+    if (message.key == null) { return }
     String type = message.isDigital ? 'digital' : 'physical'
     // Check if the entity key matches the message entity key received to update device state
     if (state.doorKey as Long == message.key) {
