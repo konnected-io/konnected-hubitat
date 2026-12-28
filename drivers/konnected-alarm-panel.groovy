@@ -341,14 +341,17 @@ private DeviceWrapper getOrCreateDevice(key, deviceType, label = null, String en
     return d
 }
 
-// The child DNI is "<panel id>-<entity key>", but ESPHome entity keys are only stable for a
+// The child DNI is "<device id>-<entity key>", but ESPHome entity keys are only stable for a
 // session: 2026.12 changed them from fnv1(object_id) to fnv1(name) (esphome/esphome#23400).
 // When an entity shows up under an unknown key, find its existing child and move that child to
 // the new key instead of adding a second one. The Hubitat device id stays the same, so apps,
 // dashboards and HomeKit keep working.
 private DeviceWrapper adoptRekeyedChild(String dni, String name, String entityId) {
     String matchedBy = 'entity id'
-    def child = entityId ? getChildDevices().find { it.getDataValue('entityId') == entityId } : null
+    // search a copy: the hub may still be adding a new child to the live list, and looping over that
+    // throws ConcurrentModificationException, which ends discovery early
+    List children = new ArrayList(getChildDevices())
+    def child = entityId ? children.find { it.getDataValue('entityId') == entityId } : null
     if (!child && name) {
         // children created before entityId was saved: try the key formulas ESPHome has used
         matchedBy = 'previous key'
