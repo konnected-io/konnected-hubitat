@@ -215,7 +215,6 @@ public void parse(Map message) {
             break
 
         case 'state':
-            // connection status messages have no key, and null would match any entity key not learned yet
             if (message.key == null) { return }
             String type = message.isDigital ? 'digital' : 'physical'
             // Check if the entity key matches the message entity key received to update device state
