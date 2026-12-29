@@ -276,7 +276,7 @@ private void doParseState(Map message) {
             break
         }
         sendDeviceEvent("door", value, type, "Door")
-        sendDeviceEvent("contact", contact, type, "Contact")
+        if (contact) { sendDeviceEvent("contact", contact, type, "Contact") } // only known while idle
         int position = Math.round(message.position * 100) as int
         sendDeviceEvent("position", position, type, "Position")
         return
